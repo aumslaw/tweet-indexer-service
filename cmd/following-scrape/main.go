@@ -63,7 +63,7 @@ func main() {
 	case "add-account":
 		username = fs.String("username", "", "account name (just a label, used as the key)")
 		cookiesFile = fs.String("cookies-file", "", "JSON with the session cookies: a browser export array, or {\"auth_token\":\"..\",\"ct0\":\"..\"}")
-	case "accounts":
+	case "accounts", "discover":
 	default:
 		usage()
 		os.Exit(2)
@@ -91,6 +91,8 @@ func main() {
 		addAccount(ctx, svc, *username, *cookiesFile)
 	case "accounts":
 		listAccounts(ctx, &conn)
+	case "discover":
+		discoverOps(ctx, cfg, svc)
 	case "count":
 		repo := repository.NewFollowingRepository(&conn)
 		for _, h := range splitHandles(*handles, "") {
@@ -183,6 +185,50 @@ func runScrape(ctx context.Context, cfg *config.Config, svc dummyaccount.Service
 		return 1
 	}
 	return 0
+}
+
+// discoverOps logs in as one pooled account, reads the live x.com web bundle and
+// prints the query ids it finds as X_QUERY_ID_<KEY> lines to export. It never
+// prints cookies. Use it when a scrape stops with "query id or feature flags out
+// of date".
+func discoverOps(ctx context.Context, cfg *config.Config, svc dummyaccount.Service) {
+	pool := &followscrape.MongoPool{Svc: svc, BaseURL: cfg.X.BaseURL, ProxyURL: cfg.X.ProxyURL}
+	acc, err := pool.Acquire(ctx)
+	if err != nil {
+		fatal("no usable account: %v", err)
+	}
+	defer pool.Release(ctx, acc)
+	raw, ok := acc.(interface {
+		Raw() *twitterAPI.TwitterClient
+	})
+	if !ok {
+		fatal("pool account does not expose a raw client")
+	}
+	found, err := raw.Raw().Discover(twitterAPI.OperationNames(), 400)
+	if err != nil {
+		fatal("discover: %v", err)
+	}
+	changed := twitterAPI.ApplyDiscovered(found)
+	names := make([]string, 0, len(found))
+	for n := range found {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		d := found[n]
+		fmt.Printf("# %s queryId=%s features=%d toggles=%d (from %s)\n", n, d.QueryID, len(d.FeatureSwitches), len(d.FieldToggles), d.Source)
+	}
+	if len(changed) == 0 {
+		fmt.Println("# configured query ids already match the live bundle")
+		return
+	}
+	for _, k := range changed {
+		for _, n := range names {
+			if strings.EqualFold(n, k) {
+				fmt.Printf("export X_QUERY_ID_%s=%s\n", strings.ToUpper(k), found[n].QueryID)
+			}
+		}
+	}
 }
 
 func addAccount(ctx context.Context, svc dummyaccount.Service, user, file string) {
@@ -348,6 +394,7 @@ func usage() {
 	fmt.Fprintln(os.Stderr, `usage: following-scrape <command> [flags]
   add-account  --username NAME --cookies-file FILE   store a logged in X session
   accounts                                           list pooled accounts (no secrets)
+  discover                                           read live x.com bundle, print current query ids
   scrape       --handle a,b [--file F] [--prune] [--json] [--workers N] [--resume-cursor C]
   count        --handle a                            rows stored for a profile
 common flags: --config-dir DIR  --allow-remote

@@ -28,6 +28,9 @@ type mongoAccount struct {
 func (a *mongoAccount) Name() string   { return a.name }
 func (a *mongoAccount) Client() Client { return a.client }
 
+// Raw exposes the underlying X client (used by the discover command).
+func (a *mongoAccount) Raw() *twitterAPI.TwitterClient { return a.client }
+
 func (p *MongoPool) Acquire(ctx context.Context) (Account, error) {
 	for tries := 0; tries < 50; tries++ { // 50 = more than any sane number of unusable rows
 		sel, err := p.Svc.LogInToNextGroup(ctx, dummyaccount.WORKING_GROUP)

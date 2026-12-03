@@ -313,3 +313,19 @@ func TestNormalizeHandle(t *testing.T) {
 		}
 	}
 }
+
+func TestCircuitBreakerStopsBeforeRetiringTheWholePool(t *testing.T) {
+	setOps()
+	// X rejects every pooled session the same way (none is in ValidTokens): looks systemic, not per account.
+	srv := mockx.New(mockx.Config{Profiles: []mockx.Profile{profile("p", "11", 900)}, ValidTokens: []string{"nobody"}})
+	defer srv.Close()
+	c := &clock{t: time.Now()}
+	pool, store := newMemPool(srv.URL, c.now, "a", "b", "c", "d", "e"), newMemStore()
+	res, err := New(pool, store, fastOpts(c)).Scrape(context.Background(), "p", "")
+	if !errors.Is(err, ErrCircuitOpen) || res.Complete {
+		t.Fatalf("expected ErrCircuitOpen, got complete=%v err=%v", res.Complete, err)
+	}
+	if len(pool.retired) != 2 { // the third failure trips the breaker before that account is retired
+		t.Fatalf("breaker should stop after 3 failures with 2 retired, got %v", pool.retired)
+	}
+}

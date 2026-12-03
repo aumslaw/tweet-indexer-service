@@ -21,6 +21,12 @@ So the logic is proven, but the first real run on x.com may still need its query
 - **No cookies in logs.** `DumpTransport` used to print every request header (session cookie and csrf token) to stdout on `GetTweet`; it now prints nothing. Errors never carry the request. Tested with real runs: no cookie values anywhere in the output.
 - **Storage.** `following.indexes`, `_id = userID_followingID`, written with upserts. Each row now also has `following_handle`, `following_name`, `following_followers_count`, `following_following_count`, `captured_at` (latest run) and `first_captured_at`. The old refresh job's `UpdateOrInsert` was rewritten so it cannot blank these fields.
 
+## Added after comparing with the competing PR #6
+
+- **Live query-id discovery.** `following-scrape discover` logs in as one pooled account, reads the x.com web bundle and prints `export X_QUERY_ID_FOLLOWING=...` lines for any id that changed (new feature switches are added as false in memory). Use it when a scrape stops with "query id or feature flags out of date". Parsing is unit tested; the live crawl itself is **untested** against x.com.
+- **Circuit breaker.** If 3 different accounts in a row die the same way (dead session, suspended, locked) the run stops with `circuit breaker ...` and keeps its resume cursor, instead of retiring the whole pool because X changed something. Any successful call resets it. Rate limits only rest an account, so they do not trip it. Tested with a pool X rejects wholesale.
+- **Secrets scrubbed from config.** `config/env/*.yaml` no longer hold a production MongoDB URI with password, a Kafka/DigitalOcean password or the API bearer token; use `MONGODB_URI`, `TWITTER_TOKEN` and env for the rest. **They are still in git history: rotate them.**
+
 ## What I removed or switched off
 
 Nothing was deleted. Everything below is now **off by default** via `features:` in `config/env/app.yaml` and the service starts with only MongoDB:

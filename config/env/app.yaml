@@ -28,7 +28,7 @@ persistence:
 services:
     twitterapiservices:
       host: https://api.twitter.com/2/
-      bearertoken: AAAAAAAAAAAAAAAAAAAAABsnsAEAAAAAYDLC5wY5PN22Ds8BxKasnyP%2Be4Q%3DmCZl0LYpxGeopxDXKfNokqwYjZIXeSlPMEem5OI2IJTYm3YeOE
+      bearertoken: "" # set via TWITTER_TOKEN
     irys:
       host: https://www.jeet.so/api/irys
       bearertoken: jeet irys next api temp auth

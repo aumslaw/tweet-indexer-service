@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jeetdotso/tweet-indexer-service/dummyaccount"
@@ -60,6 +61,11 @@ var (
 	// ErrStaleRequest means X rejected our query id or feature flags. Retrying
 	// with more accounts will not help; update x.operations in config.
 	ErrStaleRequest = errors.New("x rejected the request format (query id or feature flags out of date)")
+	// ErrCircuitOpen means several different accounts failed the same way in a
+	// row. That points at something systemic on X's side (or a bad shared
+	// setting), not at those accounts, so the run stops before it retires the
+	// whole pool.
+	ErrCircuitOpen = errors.New("circuit breaker: several different accounts failed the same way in a row")
 )
 
 // Options tunes a Scraper. Zero values take the defaults below.
@@ -73,6 +79,7 @@ type Options struct {
 	TransientBackoff   time.Duration // first wait after a 5xx / timeout; doubles per retry
 	NoAccountWait      time.Duration // wait before asking the pool again when it is empty
 	NoAccountTries     int
+	BreakerThreshold   int  // distinct accounts failing the same way in a row before the run stops (default 3)
 	Prune              bool // after a complete run, delete edges not seen this run
 	Now                func() time.Time
 	Sleep              func(ctx context.Context, d time.Duration) // tests replace this
@@ -93,6 +100,7 @@ func (o *Options) fill() {
 	def(&o.PageSize, 100)
 	def(&o.MaxAttemptsPerPage, 6)
 	def(&o.NoAccountTries, 5)
+	def(&o.BreakerThreshold, 3)
 	defD(&o.RateLimitMaxWait, 90*time.Second)
 	defD(&o.Cooldown, 16*time.Minute)
 	defD(&o.TransientBackoff, 2*time.Second)
@@ -127,6 +135,28 @@ type Scraper struct {
 	pool  Pool
 	store Store
 	opt   Options
+
+	brMu   sync.Mutex
+	brKind twitterAPI.Kind
+	brAccs map[string]struct{}
+}
+
+// breakerFail records an account-level failure and reports whether the breaker
+// is now open (threshold distinct accounts, same failure kind, no success between).
+func (s *Scraper) breakerFail(kind twitterAPI.Kind, acct string) bool {
+	s.brMu.Lock()
+	defer s.brMu.Unlock()
+	if s.brAccs == nil || s.brKind != kind {
+		s.brKind, s.brAccs = kind, map[string]struct{}{}
+	}
+	s.brAccs[acct] = struct{}{}
+	return len(s.brAccs) >= s.opt.BreakerThreshold
+}
+
+func (s *Scraper) breakerOK() {
+	s.brMu.Lock()
+	s.brKind, s.brAccs = 0, nil
+	s.brMu.Unlock()
 }
 
 func New(pool Pool, store Store, opt Options) *Scraper {
@@ -346,6 +376,7 @@ func (se *session) do(ctx context.Context, fn func(Client) error) error {
 		}
 		err := fn(se.acc.Client())
 		if err == nil {
+			se.s.breakerOK()
 			return nil
 		}
 		lastErr = err
@@ -353,6 +384,12 @@ func (se *session) do(ctx context.Context, fn func(Client) error) error {
 		if !ok {
 			// Not an X answer (decode problem, bug). Do not hammer X over it.
 			return err
+		}
+		switch ae.Kind {
+		case twitterAPI.KindSessionDead, twitterAPI.KindSuspended, twitterAPI.KindLocked:
+			if se.acc != nil && se.s.breakerFail(ae.Kind, se.acc.Name()) {
+				return fmt.Errorf("%w (%d accounts, last: %s)", ErrCircuitOpen, o.BreakerThreshold, ae.Error())
+			}
 		}
 		switch ae.Kind {
 		case twitterAPI.KindRateLimited:
