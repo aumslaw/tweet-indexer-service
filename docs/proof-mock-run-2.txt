@@ -1,0 +1,29 @@
+# Second proof run, 2026-12-03, against the FAKE X server (cmd/mockx), NOT real x.com
+# Standalone mongod (mongodb-memory-server), 3 mock accounts. Built from commit 76e1771.
+
+## Run 1: six handles (acct_c session dies on its 5th call; mock answers 401 code 32)
+OK      @small_account           scraped=137  expected~137  stored=137  pages=2
+OK      @mid_account             scraped=640  expected~640  stored=640  pages=7
+OK      @big_follower            scraped=2350 expected~2350 stored=2350 pages=24 swapped=1   (acct_c retired, no gap)
+FAILED  @private_person  protected, no pooled account follows it  (that handle only)
+FAILED  @banned_person   user unavailable: Suspended              (that handle only)
+FAILED  @nobody_here     no such user                             (that handle only)
+
+## Run 2: same handles again
+small_account 137, mid_account 640, big_follower 2350 stored. No duplicates.
+
+## Mongo checked directly (tweet-indexer-local.following.indexes)
+total 3127 = 137 + 640 + 2350, distinct _id 3127
+rows missing handle / display name / captured_at: 0
+rows where _id != userID_followingID: 0
+first_captured_at kept from run 1, captured_at refreshed by run 2
+
+## Run 3: mock answers 429 after 3 Following calls per 12 s
+mid_account  complete, 640 stored, rate_limited=2
+big_follower complete, 2350 stored, rate_limited=7   (waited out each window, no crash, no account retired)
+
+## Other checks
+Service: ENVIRONMENT=local, GET / -> "Tweet Indexer Health OK", /public/indexer/health -> 200, clean shutdown.
+No Kafka, Grok or grok-py needed to start.
+Logs scanned for cookie values: none from the scraper (the only hit is the mock server's own banner naming its fake tokens).
+go test -race -count=1 ./followscrape/ ./scrape/... ./indexer/... : all ok.
